@@ -1,0 +1,93 @@
+# .github/workflows/package.yml
+# Builds the Crossy Road PortMaster release (crossyroad.zip) with portmaster-unity on GitHub's
+# arm64 runner: no Linux machine, no QEMU (the runner is arm64, the same as portmaster-unity's
+# Docker images). Put crossyroad-src.zip (or its unzipped crossyroad-src/ folder) in the repo
+# root, then Actions -> package -> Run workflow. The zip comes out as the run's artifact.
+name: package
+
+on:
+  workflow_dispatch:
+    inputs:
+      pmunity_ref:
+        description: "portmaster-unity branch, tag or commit"
+        default: "main"
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Port source
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: portmaster-unity
+        uses: actions/checkout@v4
+        with:
+          repository: wild1walker/portmaster-unity
+          ref: ${{ github.event.inputs.pmunity_ref || 'main' }}
+          submodules: recursive
+          path: portmaster-unity
+
+      - name: Lay out the port folder
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/port"
+          if [ -f repo/crossyroad-src.zip ]; then
+            unzip -q repo/crossyroad-src.zip -d "$RUNNER_TEMP/src"
+            cp -a "$RUNNER_TEMP/src/crossyroad-src/." "$GITHUB_WORKSPACE/port/"
+          elif [ -d repo/crossyroad-src ]; then
+            cp -a repo/crossyroad-src/. "$GITHUB_WORKSPACE/port/"
+          elif [ -f repo/port.toml ]; then
+            rsync -a --exclude .git --exclude .github repo/ "$GITHUB_WORKSPACE/port/"
+          else
+            echo "No crossyroad-src.zip, crossyroad-src/ or port.toml in the repository" >&2
+            exit 1
+          fi
+          chmod +x "$GITHUB_WORKSPACE/port/tools/il2cpp_stub/build.sh"
+          ls -la "$GITHUB_WORKSPACE/port"
+
+      - name: PortMaster's 7-Zip (the ua-rust image takes it)
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/rustctx"
+          curl -fsSL -o "$RUNNER_TEMP/pm.zip" \
+            https://github.com/PortsMaster/PortMaster-GUI/releases/latest/download/PortMaster.zip
+          unzip -q -j "$RUNNER_TEMP/pm.zip" 'PortMaster/7zzs.aarch64' -d "$RUNNER_TEMP/rustctx"
+          cp portmaster-unity/setup-rs/docker/Dockerfile "$RUNNER_TEMP/rustctx/"
+          ls -la "$RUNNER_TEMP/rustctx"
+
+      - name: Docker images (ua-port-rehearse, ua-rust, ua-rust with GCC 10)
+        working-directory: portmaster-unity
+        run: |
+          set -e
+          docker build --platform linux/arm64 -t ua-port-rehearse tools/port/rehearse
+          docker build --platform linux/arm64 -t ua-rust -f setup-rs/docker/Dockerfile "$RUNNER_TEMP/rustctx"
+          docker build --platform linux/arm64 -t ua-rust -f setup-rs/docker/Dockerfile.gcc10 setup-rs/docker
+
+      - name: Cross compiler for il2cpp_stub
+        run: |
+          # native arm64 runner: plain gcc already builds aarch64; static libc for -static
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc libc6-dev
+          echo "CC=gcc" >> "$GITHUB_ENV"
+
+      - name: port new (from port.toml, no game files)
+        working-directory: portmaster-unity
+        run: setup-rs/tools/pmu.sh port new crossyroad --out "$GITHUB_WORKSPACE/port"
+
+      - name: port package (builds ua_host64, pmu and il2cpp_stub)
+        working-directory: portmaster-unity
+        run: setup-rs/tools/pmu.sh port package "$GITHUB_WORKSPACE/port"
+
+      - name: Check the release is aarch64 only
+        working-directory: portmaster-unity
+        run: setup-rs/tools/pmu.sh arch-check "$GITHUB_WORKSPACE/port/out/crossyroad.zip"
+
+      - name: Upload crossyroad.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossyroad
+          path: port/out/crossyroad.zip
+          if-no-files-found: error
