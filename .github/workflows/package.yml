@@ -18,12 +18,12 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Port source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: repo
 
       - name: portmaster-unity
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: wild1walker/portmaster-unity
           ref: ${{ github.event.inputs.pmunity_ref || 'main' }}
@@ -73,9 +73,10 @@ jobs:
           sudo apt-get install -y -qq gcc libc6-dev
           echo "CC=gcc" >> "$GITHUB_ENV"
 
+      # --force: the folder holds port.toml and its files but was not written by port new yet
       - name: port new (from port.toml, no game files)
         working-directory: portmaster-unity
-        run: setup-rs/tools/pmu.sh port new crossyroad --out "$GITHUB_WORKSPACE/port"
+        run: setup-rs/tools/pmu.sh port new crossyroad --out "$GITHUB_WORKSPACE/port" --force
 
       - name: port package (builds ua_host64, pmu and il2cpp_stub)
         working-directory: portmaster-unity
@@ -86,7 +87,7 @@ jobs:
         run: setup-rs/tools/pmu.sh arch-check "$GITHUB_WORKSPACE/port/out/crossyroad.zip"
 
       - name: Upload crossyroad.zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: crossyroad
           path: port/out/crossyroad.zip
